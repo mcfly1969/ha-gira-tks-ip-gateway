@@ -28,6 +28,7 @@ from .const import (
     CONF_SIP_USERNAME,
     CONF_SIP_SWITCHING,
     CONF_CAMERA_CHANNELS,
+    CONF_KEY_NOTIFICATIONS,
     DEFAULT_CAMERA_CHANNELS,
     MAX_CAMERA_CHANNELS,
     CONF_USERNAME,
@@ -185,6 +186,7 @@ class GiraTksOptionsFlow(config_entries.OptionsFlow):
             vol.Required(CONF_SIP_SWITCHING, default=current.get(CONF_SIP_SWITCHING, False)): bool,
             vol.Required(CONF_CAMERA_CHANNELS, default=current.get(CONF_CAMERA_CHANNELS, DEFAULT_CAMERA_CHANNELS)):
                 vol.All(int, vol.Range(min=1, max=MAX_CAMERA_CHANNELS)),
+            vol.Required(CONF_KEY_NOTIFICATIONS, default=current.get(CONF_KEY_NOTIFICATIONS, True)): bool,
         })
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
 

@@ -36,10 +36,12 @@
           "media_port": "Lokaler H.264-RTP-Port",
           "auto_answer": "Gespräch automatisch annehmen",
           "tks_door_opener_enabled": "Schaltbuttons anzeigen: Türöffner, Licht, Schalthandlung der Funktionstaste 1 (verschlüsselter SIP-Kanal; das SIP-Konto muss vom Gateway zum Schalten berechtigt sein)",
-          "camera_channels": "Anzahl Kamerakanäle für die Vorschau (CC-1 … CC-n)"
+          "camera_channels": "Anzahl Kamerakanäle für die Vorschau (CC-1 … CC-n)",
+          "key_notifications": "Benachrichtigung bei Tasten (Türöffner, Licht, Gespräch beendet …)"
         },
         "data_description": {
-          "camera_channels": "Bei mehreren Türstationen/Kameras die Anzahl der Kamerakanäle des Gateways eintragen. Ab 2 gibt es je Kanal einen weiteren Knopf „Kameravorschau starten (Kamera n)“; die Vorschau-Kamera zeigt den zuletzt gestarteten Kanal."
+          "camera_channels": "Bei mehreren Türstationen/Kameras die Anzahl der Kamerakanäle des Gateways eintragen. Ab 2 gibt es je Kanal einen weiteren Knopf „Kameravorschau starten (Kamera n)“; die Vorschau-Kamera zeigt den zuletzt gestarteten Kanal.",
+          "key_notifications": "Aus: keine Einträge mehr unter Benachrichtigungen. Die Ereignisse (event-Entitäten, gira_tks_key_event) bleiben."
         }
       }
     },

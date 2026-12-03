@@ -1,5 +1,5 @@
 DOMAIN = "gira_tks"
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 PLATFORMS = ["sensor", "binary_sensor", "camera", "button", "event"]
 
 CONF_GATEWAY_HOST = "gateway_host"
@@ -37,6 +37,7 @@ ATTR_RECEIVED_AT = "received_at"
 
 CONF_SIP_SWITCHING = "tks_door_opener_enabled"
 CONF_CAMERA_CHANNELS = "camera_channels"
+CONF_KEY_NOTIFICATIONS = "key_notifications"
 DEFAULT_CAMERA_CHANNELS = 1
 MAX_CAMERA_CHANNELS = 8
 
