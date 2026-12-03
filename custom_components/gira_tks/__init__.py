@@ -13,6 +13,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_AUTO_ANSWER,
+    CONF_KEY_NOTIFICATIONS,
     CONF_GATEWAY_HOST,
     CONF_LISTEN_PORT,
     CONF_LOCAL_IP,
@@ -99,7 +100,8 @@ async def async_setup_entry(
                 "target_address": record.get("target_address"),
                 "received_at": record.get("received_at"),
             })
-            _notify_key_event(hass, entry, record)
+            if entry.options.get(CONF_KEY_NOTIFICATIONS, True):
+                _notify_key_event(hass, entry, record)
         elif record.get("function") in ("door_call", "internal_call", "floor_call"):
             runtime["last_call"] = record
             hass.bus.async_fire(EVENT_DOOR_CALL, {

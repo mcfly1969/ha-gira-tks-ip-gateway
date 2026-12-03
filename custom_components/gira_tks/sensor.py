@@ -235,6 +235,8 @@ class SipVideoPacketsSensor(SipSensor):
             "pps_nals_seen": runtime.video_pps_count,
             "idr_nals_seen": runtime.video_idr_count,
             "last_h264_nal_type": runtime.video_last_nal_type,
+            "keyframe_requests_sent": runtime.keyframe_requests,
+            "first_idr_after_ms": runtime.first_idr_ms,
             "decoder_bootstrap_ready": self._sip.ts_channel.buffer_valid and bool(self._sip.sps_pps),
             "http_viewers": runtime.stream_clients,
             "http_requests_while_idle": runtime.stream_inactive_requests,
