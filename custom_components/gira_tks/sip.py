@@ -44,6 +44,8 @@ REGISTER_RETRY_DELAY = 30.0
 ANSWERED_MEDIA_TIMEOUT = 60.0
 ANSWERED_MEDIA_CHECK_INTERVAL = 5.0
 STREAM_QUEUE_SIZE = 32
+KEYFRAME_REQUEST_INTERVAL = 0.7
+KEYFRAME_REQUEST_ATTEMPTS = 8
 MAX_PREFIX_NALS = 16
 
 
@@ -122,12 +124,45 @@ class H264Rtp(asyncio.DatagramProtocol):
         self.sequence_gaps = 0
         self.last_timestamp: int | None = None
         self.timestamp_changes = 0
+        self.transport: asyncio.DatagramTransport | None = None
+        self.media_ssrc: bytes = b""
+        self.source_port: int | None = None
+        self.own_ssrc = secrets.token_bytes(4)
+        self.fir_sequence = 0
+
+    def connection_made(self, transport) -> None:
+        self.transport = transport
+
+    def request_keyframe(self, remote_rtp_port: int | None) -> bool:
+        """Ask the sender for an IDR picture: RTCP RR + PLI + FIR (RFC 4585 / RFC 5104).
+
+        Sent from the RTP socket to the RTCP port (RTP + 1) of the SDP offer and of the
+        observed source port – the gateway otherwise only sends a keyframe every ~10 s
+        during early media, which leaves new viewers black.
+        """
+        if self.transport is None or not self.media_ssrc:
+            return False
+        self.fir_sequence = (self.fir_sequence + 1) & 0xFF
+        rr = bytes((0x80, 201)) + (1).to_bytes(2, "big") + self.own_ssrc
+        pli = bytes((0x81, 206)) + (2).to_bytes(2, "big") + self.own_ssrc + self.media_ssrc
+        fir = (bytes((0x84, 206)) + (4).to_bytes(2, "big") + self.own_ssrc + bytes(4)
+               + self.media_ssrc + bytes((self.fir_sequence, 0, 0, 0)))
+        packet = rr + pli + fir
+        ports = {port + 1 for port in (remote_rtp_port, self.source_port) if port}
+        for port in ports:
+            try:
+                self.transport.sendto(packet, (self.gateway, port))
+            except OSError:
+                return False
+        return bool(ports)
 
     def datagram_received(self, data: bytes, addr) -> None:
         if addr[0] != self.gateway:
             return
         if len(data) < 12 or data[0] >> 6 != 2:
             return
+        if 200 <= data[1] <= 206:
+            return  # RTCP from the gateway (RTCP-mux) – not video
         offset = 12 + 4 * (data[0] & 0x0F)
         if data[0] & 0x10:
             if len(data) < offset + 4:
@@ -146,6 +181,8 @@ class H264Rtp(asyncio.DatagramProtocol):
             if 1 < delta < 0x8000:
                 self.sequence_gaps += delta - 1
         self.last_sequence = sequence
+        self.media_ssrc = data[8:12]
+        self.source_port = addr[1]
         if self.last_timestamp is None or timestamp != self.last_timestamp:
             self.timestamp_changes += 1
         self.last_timestamp = timestamp
@@ -204,6 +241,8 @@ class SipRuntime:
     video_pps_count: int = 0
     video_idr_count: int = 0
     video_last_nal_type: int | None = None
+    keyframe_requests: int = 0
+    first_idr_ms: int | None = None
     stream_clients: int = 0
     stream_inactive_requests: int = 0
     stream_queue_drops: int = 0
@@ -251,6 +290,8 @@ class LiveTsView(HomeAssistantView):
         manager = _stream_manager(request, entry_id)
         if not manager.media_active:
             _reject_inactive(manager)
+        if not manager.ts_channel.buffer_valid:
+            manager.request_keyframe("viewer")
         return await _serve_ts(manager, request)
 
 
@@ -353,6 +394,10 @@ class SipClient(asyncio.DatagramProtocol):
         self._registered = False
         self._last_response: SipMessage | None = None
         self._ring_task: asyncio.Task | None = None
+        self._keyframe_task: asyncio.Task | None = None
+        self.remote_video_port: int | None = None
+        self._media_started_at = 0.0
+        self._last_keyframe_request = 0.0
         self._media_watchdog_task: asyncio.Task | None = None
         self._restart_lock = asyncio.Lock()
         self._call_last_reply: tuple[int, str, str, str] | None = None
@@ -619,6 +664,10 @@ class SipClient(asyncio.DatagramProtocol):
         for line in msg.body.replace("\r", "").split("\n"):
             if line.startswith("m=video "):
                 try:
+                    self.remote_video_port = int(line.split()[1]) or None
+                except (ValueError, IndexError):
+                    self.remote_video_port = None
+                try:
                     offered_pts = [int(value) for value in line.split()[3:]]
                     maps = {int(match.group(1)): match.group(2).upper() for match in re.finditer(r"(?m)^a=rtpmap:(\d+)\s+([^/\s]+)", msg.body)}
                     video_pt = next((pt for pt in offered_pts if maps.get(pt) == "H264"), None)
@@ -685,6 +734,9 @@ class SipClient(asyncio.DatagramProtocol):
                 self._reply(msg, addr, 183, "Session Progress", self._video_sdp(video_pt), "application/sdp")
                 _LOGGER.info("TKS H.264 media negotiated (payload type %d, RTP port %d)", video_pt, self.media_port)
                 video_available = True
+                self._media_started_at = time.monotonic()
+                self._keyframe_task = self.hass.async_create_background_task(
+                    self._keyframe_kick(), "gira_tks_keyframe_request")
         else:
             self._reply(msg, addr, 180, "Ringing")
         self._changed()
@@ -703,6 +755,33 @@ class SipClient(asyncio.DatagramProtocol):
             self._ring_timeout(msg), "gira_tks_ring_timeout")
         if self.auto_answer and video_available:
             await self.answer()
+
+    def request_keyframe(self, reason: str) -> None:
+        """Ask the gateway for an IDR picture now (rate-limited)."""
+        now = time.monotonic()
+        if not self.media_active or self.media_protocol is None or now - self._last_keyframe_request < 0.4:
+            return
+        if self.media_protocol.request_keyframe(self.remote_video_port):
+            self._last_keyframe_request = now
+            self.runtime.keyframe_requests += 1
+            _LOGGER.debug("TKS keyframe requested (%s, #%d)", reason, self.runtime.keyframe_requests)
+
+    async def _keyframe_kick(self) -> None:
+        """After the 183: request keyframes until the first IDR has arrived (early media)."""
+        try:
+            for _ in range(30):  # wait for the first RTP packet (SSRC needed), max. 3 s
+                if not self.media_active or not self.call:
+                    return
+                if self.media_protocol and self.media_protocol.media_ssrc:
+                    break
+                await asyncio.sleep(0.1)
+            for _ in range(KEYFRAME_REQUEST_ATTEMPTS):
+                if not self.media_active or not self.call or self.ts_channel.started:
+                    return
+                self.request_keyframe("ringing")
+                await asyncio.sleep(KEYFRAME_REQUEST_INTERVAL)
+        except asyncio.CancelledError:
+            pass
 
     async def _open_media(self, payload_types: set[int]) -> None:
         loop = asyncio.get_running_loop()
@@ -1250,6 +1329,9 @@ class SipClient(asyncio.DatagramProtocol):
         self.runtime.video_pps_count = 0
         self.runtime.video_idr_count = 0
         self.runtime.video_last_nal_type = None
+        self.runtime.keyframe_requests = 0
+        self.runtime.first_idr_ms = None
+        self._media_started_at = 0.0
         self.runtime.stream_queue_drops = 0
         self.runtime.stream_bytes_sent = 0
         self._reset_ts_stream()
@@ -1307,6 +1389,8 @@ class SipClient(asyncio.DatagramProtocol):
             elif kind == 8:
                 self.runtime.video_pps_count += 1
             elif kind == 5:
+                if self.runtime.video_idr_count == 0 and self._media_started_at:
+                    self.runtime.first_idr_ms = int((time.monotonic() - self._media_started_at) * 1000)
                 self.runtime.video_idr_count += 1
         now = time.monotonic()
         if self.runtime.video_packets != self._last_packet_report and now - self._last_packet_event >= 1:
@@ -1329,6 +1413,9 @@ class SipClient(asyncio.DatagramProtocol):
         if self._ring_task and self._ring_task is not asyncio.current_task():
             self._ring_task.cancel()
         self._ring_task = None
+        if self._keyframe_task and self._keyframe_task is not asyncio.current_task():
+            self._keyframe_task.cancel()
+        self._keyframe_task = None
         if self._media_watchdog_task and self._media_watchdog_task is not asyncio.current_task():
             self._media_watchdog_task.cancel()
         self._media_watchdog_task = None
